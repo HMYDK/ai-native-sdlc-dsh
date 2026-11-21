@@ -61,6 +61,8 @@
 
 ## SPEC 审查与交付证据
 
+审查观测分别提供 `unresolved_finding_ids`（含建议）、`blocking_finding_ids`（实际阻塞）和 `review_cycle`（累计派发、停止原因、恢复决策）。历史记录没有分级时仍算阻塞。引用修复的两次真实会话均计入成本，不伪装成单次派发。
+
 `sdlc_rsi_analyze({task_id})` 返回任务级结构化证据。`spec_review_observations` 按轮列出审查路径、输入指纹和结果，包含取消、失败与运行中的尝试。`finding_lifecycle` 保留发现、作者回应、复审证据和审查版本之间的改动。改动以变更行跨度和 AC 新增、删除、改写的编号呈现，原文与完整版本可从审查记录路径复核。来源标注 `caller_supplied`，指纹用于核对文件版本。
 
 复审以任务登记的链尾和前轮指纹为准。`addressed` 表示复审确认了规格修订，`withdrawn` 保留原发现被撤回的事实。只有明确指向同一个 AC ID、复审确有该 AC 的修改、最终验证使用的条文一致，才关联逐 AC 裁决。缺乏明确关联时显示 `unlinked`。

@@ -39,10 +39,10 @@ const dir = task => path.join(root, tasksDir, task);
 const read = (task, file) => fs.readFile(path.join(dir(task), file), 'utf8');
 const write = (task, file, contents) => fs.writeFile(path.join(dir(task), file), contents);
 const empty = () => ({summary: 'Controlled review', findings: [], follow_up: [], limitations: []});
-const omission = {kind: 'omission', source_id: 'S1', source_quote: 'Export every order in CSV.',
+const omission = {kind: 'omission', source_id: 'S1', source_quotes: ['Export every order in CSV.'], blocking: true, blocking_reason: 'A required outcome could be missing.', basis: 'requirement', basis_evidence: 'All source orders are required.',
   spec_reference: 'AC-001', problem: 'Headers do not prove all orders exported.',
   counterexample: 'The first page is the only page emitted.', suggestion: 'Compare all source order IDs.'};
-const sorting = {kind: 'ambiguity', source_id: 'S1', source_quote: 'Sorting is unspecified.',
+const sorting = {kind: 'ambiguity', source_id: 'S1', source_quotes: ['Sorting is unspecified.'], blocking: true, blocking_reason: 'Controlled mistaken blocking interpretation.', basis: 'requirement', basis_evidence: 'Controlled scope statement.',
   spec_reference: 'Outcome', problem: 'Check whether sorting affects the expected output.',
   counterexample: 'Orders arrive in their original order.', suggestion: 'Confirm source scope.'};
 let reviewAnswer = empty(), stopReason = 'completed', executeOracle = true, sequence = 0, checks = 0;
@@ -165,7 +165,7 @@ try {
     return {childId, result, dispose: () => scope.dispose()};
   }});
   for (const plugin of plugins) plugin.apply(authorPreset.ctx, plugin.Config['~standard'].validate(
-    plugin.name === 'sdlc-rsi' ? {} : {tasksDir},
+    plugin.name === 'sdlc-rsi' ? {} : {tasksDir, specReviewMaxAttempts: 100, specReviewMaxStalledRounds: 100},
   ).value);
   emit(author, 'turn/start', {});
   emit(author, 'request/header', {header: {config: {model: 'controlled-author'}}});
@@ -203,7 +203,8 @@ try {
   reviewAnswer = {...empty(), follow_up: [{finding_id: f1, result: 'addressed', evidence: 'AC-001 now compares all order IDs.'},
     {finding_id: f2, result: 'withdrawn', evidence: 'Original explicitly leaves sorting unspecified.'}]};
   const closed = await review(success, {previous_review: second.review_id, responses});
-  reviewAnswer = {...empty(), findings: [{...omission, source_quote: 'Text absent from registered source.'}]};
+  await write(success, 'spec.md', revised + '\n## Notes\nCurrent revision.\n');
+  reviewAnswer = {...empty(), findings: [{...omission, basis: 'new_evidence', source_quotes: ['Text absent from registered source.']}]};
   const incomplete = await review(success);
   checked(incomplete.outcome === 'incomplete', 'unverifiable source quotation leaves an incomplete record');
   reviewAnswer = empty();
@@ -241,7 +242,7 @@ try {
     checked((await fs.stat(path.join(root, evidencePath))).isFile(), 'evidence is readable: ' + evidencePath);
   }
   checked(green.observed_cost.sessions.some(session => session.role === 'spec_reviewer' && session.total_tokens_observed === 25), 'reported child usage is counted');
-  checked(green.observed_cost.total_tokens === 187, 'each scoped usage record contributes once, excluding inherited history');
+  checked(green.observed_cost.total_tokens === 212, 'each scoped usage record contributes once, excluding inherited history');
 
   const work = 'OBS-NO-ORACLE';
   await create(work);

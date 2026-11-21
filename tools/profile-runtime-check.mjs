@@ -78,10 +78,16 @@ try {
   assert.equal(feedback.review_complete,false);
   assert.match(feedback.diagnostic,/exact live parent agent/);
   assert.doesNotMatch(feedback.diagnostic,/Cannot read properties of undefined/);
-  assert.equal(await fs.readFile(path.join(fixture,'state.yaml'),'utf8'),initial);
+  const {load, JSON_SCHEMA}=require('js-yaml');
+  const afterSpec=load(await fs.readFile(path.join(fixture,'state.yaml'),'utf8'),{schema:JSON_SCHEMA});
+  assert.equal(afterSpec.status,'SPEC');
+  assert.equal(afterSpec.spec_review,undefined);
+  assert.equal(afterSpec.spec_review_cycle.used,1);
+  assert.equal(afterSpec.spec_review_cycle.status,'ready');
+  assert.deepEqual(afterSpec.history,[]);
   assert.ok(!(await fs.readdir(fixture)).includes('verification.json'));
   assert.ok(!(await ctx.agentPresets.list()).some(p=>p.id==='sdlc-verifier'));
-  console.log('SPEC_REVIEW_REAL_SERVICE','expected parent rejection; no model, unchanged task, lease released');
+  console.log('SPEC_REVIEW_REAL_SERVICE','expected parent rejection; no model, charged attempt, unchanged phase/head, lease released');
   const analysisBatch=await ctx.tools.execute({agent,signal:new AbortController().signal,calls:[{
    id:'rsi-observation-probe',name:'sdlc_rsi_analyze',arguments:JSON.stringify({task_id:'RUNTIME-SPEC'}),
   }]});

@@ -101,6 +101,9 @@ export interface SdlcVerifyConfig {
    * 关掉它只应出于调试目的——正常路径上"多给一次机会"没有坏处。
    */
   verifierRetryOnMalformed: boolean;
+  /** Persistent SPEC dispatch allowance, including failed/cancelled attempts and citation repair. */
+  specReviewMaxAttempts: number;
+  specReviewMaxStalledRounds: number;
 }
 
 /**
@@ -120,6 +123,8 @@ export const Config = z.object({
   verifierModel: z.string().default(''),
   verifierMaxTokens: z.number().default(0),
   verifierRetryOnMalformed: z.boolean().default(true),
+  specReviewMaxAttempts: z.number().step(1).min(1).max(100).default(3),
+  specReviewMaxStalledRounds: z.number().step(1).min(1).max(100).default(2),
 });
 
 /**
@@ -672,9 +677,11 @@ export function apply(ctx: Context, config: SdlcVerifyConfig): void {
       '',
       '进入或退回 SPEC 时登记原文 source，需要多份材料时同时登记 spec_sources。调用 `sdlc_spec_review(task_id)` 独立核对当前需求和验收范围。',
       'spec_sources 清单的文件须在工作区内，分别声明出处与 original/clarification/author_inference。传入 sources 时必须与登记清单一致。',
+      'SPEC 只要求需求边界与关键验收，详细测试矩阵放到 PLAN。非阻塞建议保留，不阻止推进。复审聚焦修复与修改，已收口项无新证据不重开。',
+      '自动派发默认最多 3 次（含失败、取消和引用修复），连续 2 次复审未收口阻塞项也停止。needs_decision 时报告具体争议，不得自行清零、重建任务或自动放行；需要继续时 request_resume 通过原生问答取得用户选择。',
       '明确遗漏由作者修订 Spec；有反证就逐项回应；需求取舍或实质争议才请用户澄清。',
-      '复审传 previous_review 与全部未解决发现的 responses；检查 review_complete，失败不能当作无发现。',
-      '向前进入 PLANNED 或后续阶段需要有效审查且没有未解决发现。输入不变可以继续使用登记的审查，交付裁决仍由 sdlc_verify 负责。',
+      '复审传 previous_review 与全部未解决阻塞项的 responses；检查 review_complete，失败不能当作无发现。',
+      '向前进入 PLANNED 或后续阶段需要有效审查且没有未解决阻塞项。输入不变可以继续使用登记的审查，交付裁决仍由 sdlc_verify 负责。',
       '',
       '不要自己宣布任务完成。在报告完成之前，先调用 `sdlc_verify` 取得独立裁决。',
       '',

@@ -7,7 +7,7 @@ import {
   REVIEW_INPUT_BYTES, REVIEW_RECORD_BYTES, reviewFilename, reviewInputIdentity, sameJSON,
   sourceDescriptor, sourceInputs, workspacePath, type CompletedReview, type Snapshot, type SpecReviewRef,
 } from '../shared/spec-review-record.js';
-import {textHash, type ReviewSource} from '../verify/spec-review.js';
+import {blockingFindings, textHash, type ReviewSource} from '../verify/spec-review.js';
 import {taskFile, type TaskExec} from './io.js';
 import type {TaskState} from './state.js';
 
@@ -83,7 +83,7 @@ async function loadAnchoredReview(read: ReadTaskFile, state: TaskState, ref: Spe
   const file = await read(reviewFilename(ref.id), REVIEW_RECORD_BYTES);
   if (file.sha256 !== ref.sha256) throw new Error('当前 SPEC 审查记录指纹与任务引用不符，请恢复记录');
   const loaded = parseReviewFile(file, state.task, ref.id);
-  if (loaded.record.schema_version !== 2) throw new Error('旧版审查尚未补审，需回到 SPEC');
+  if (loaded.record.schema_version < 2) throw new Error('旧版审查尚未补审，需回到 SPEC');
   const previous = loaded.record.inputs.previous_review;
   assertReviewPredecessor(loaded.record, previous
     ? parseReviewFile(await read(reviewFilename(previous), REVIEW_RECORD_BYTES), state.task, previous)
@@ -141,6 +141,7 @@ export async function previousSpecReview(ctx: Context, exec: TaskExec, dir: stri
 }
 
 export async function requireCurrentSpecReview(ctx: Context, exec: TaskExec, dir: string, state: TaskState): Promise<SpecReviewRef> {
+  if (state.spec_review_cycle?.status === 'running') throw new Error('SPEC 审查仍在运行；中断的审查需确认恢复后收口');
   if (!state.spec_review) {
     throw new Error('缺少任务登记的有效 SPEC 审查。请进入或退回 SPEC，登记原始来源并调用 sdlc_spec_review');
   }
@@ -153,8 +154,9 @@ export async function requireCurrentSpecReview(ctx: Context, exec: TaskExec, dir
   if (!sameJSON(reviewInputIdentity(current), reviewInputIdentity(record.inputs))) {
     throw new Error('Source、来源清单、Intent 或 Spec/AC 已变更。请退回 SPEC，按当前登记的资料重新审查');
   }
-  if (record.active_findings.length) {
-    throw new Error('SPEC 审查仍有未解决发现。请在 SPEC 逐项回应并复审：' + record.active_findings.map(f => f.id).join(', '));
+  const blocking = blockingFindings(record.active_findings);
+  if (blocking.length) {
+    throw new Error('SPEC 审查仍有未解决发现。请在 SPEC 逐项回应并复审：' + blocking.map(f => f.id).join(', '));
   }
   return ref;
 }

@@ -1,3 +1,4 @@
+import {parseReviewCycle, type SpecReviewCycle} from '../shared/spec-review-cycle.js';
 /**
  * 任务状态机与 `state.yaml` 的形状定义。
  *
@@ -105,6 +106,7 @@ export interface TaskState {
   workflow?: TaskWorkflow;
   acceptance?: AcceptanceRegistration;
   spec_review?: SpecReviewRef;
+  spec_review_cycle?: SpecReviewCycle;
 }
 
 /** 任务 ID 的形状：大写字母/数字/连字符，且必须以字母数字开头结尾。 */
@@ -235,6 +237,7 @@ export function parseTaskState(taskId: string, raw: unknown): TaskState {
     history,
     ...(o.workflow === undefined ? {} : {workflow: parseWorkflow(o.workflow)}),
     ...(o.acceptance === undefined ? {} : {acceptance: parseAcceptanceRegistration(o.acceptance)}),
+    ...(o.spec_review_cycle === undefined ? {} : {spec_review_cycle: parseReviewCycle(o.spec_review_cycle)}),
     ...(o.spec_review === undefined ? {} : {spec_review: parseSpecReviewRef(o.spec_review)}),
   };
 }
@@ -298,6 +301,7 @@ export function serializeTaskState(state: TaskState): string {
   }
   if (state.workflow) lines.push('workflow: ' + JSON.stringify(state.workflow));
   if (state.acceptance) lines.push('acceptance: ' + JSON.stringify(state.acceptance));
+  if (state.spec_review_cycle) lines.push('spec_review_cycle: ' + JSON.stringify(state.spec_review_cycle));
   if (state.spec_review) lines.push('spec_review: ' + JSON.stringify(state.spec_review));
   return lines.join('\n') + '\n';
 }

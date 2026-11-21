@@ -512,10 +512,12 @@ window.__ModuleLoader__.load({
       not_observed: ['未记录', 'muted'],
       needs_inputs: ['待登记审查材料', 'warning'],
       pending: ['待独立审查', 'warning'],
+      running: ['审查正在运行', 'muted'],
+      needs_decision: ['审查已停止，需决策', 'warning'],
       legacy: ['历史审查待补审', 'warning'],
       open: ['待逐项收口', 'warning'],
       stale: ['输入已变化，需重审', 'warning'],
-      closed: ['审查已收口', 'success'],
+      closed: ['阻塞项已收口', 'success'],
       unavailable: ['审查记录待核对', 'warning'],
     };
     const ORACLE_LABELS = {
@@ -532,11 +534,15 @@ window.__ModuleLoader__.load({
         legacy: '回到 SPEC 补审当前需求与验收范围。',
         stale: '登记的来源、Intent、Spec 或 AC 已变化，返回 SPEC 后按当前版本复审。',
         unavailable: '检查登记的审查引用、记录文件及来源。',
+        running: '等待当前审查；意外中断后需确认恢复。',
+        needs_decision: '先处理具体争议；继续审查需要明确选择增加预算。',
       }[status];
       return h('section',{className:'sdlc-overview-card sdlc-spec-review','aria-label':'SPEC 审查'},[
         h('span',{key:'label',className:'sdlc-caption'},'SPEC 审查'),
         h('strong',{key:'value',className:'sdlc-overview-value sdlc-tone-'+tone},label),
-        Number.isInteger(review?.unresolved) && review.unresolved > 0 ? h('span',{key:'count',className:'sdlc-caption'},review.unresolved+' 项发现未收口') : null,
+        Number.isInteger(review?.unresolved) && review.unresolved > 0 ? h('span',{key:'count',className:'sdlc-caption'},review.unresolved+' 项阻塞未收口') : null,
+        review?.advisory > 0 ? h('span',{key:'advisory',className:'sdlc-caption'},review.advisory+' 项非阻塞建议') : null,
+        review?.budget ? h('span',{key:'budget',className:'sdlc-caption'},'审查派发 '+review.budget.used+' / '+review.budget.limit) : null,
         guidance ? h('span',{key:'guidance',className:'sdlc-caption'},guidance) : null,
         review?.incompleteHistory ? h('span',{key:'partial',className:'sdlc-caption'},'部分审查历史无法核对。') : null,
         review?.recordPath ? h('details',{key:'record',className:'sdlc-record-detail'},[

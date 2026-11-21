@@ -7,7 +7,7 @@ import {
 import {taskFile} from '../task/io.js';
 import {readRegisteredReviewInputs, reviewWorkspace, type ReviewFileContext} from '../task/spec-review.js';
 import type {TaskState} from '../task/state.js';
-import type {SpecFinding, SpecFollowUp} from '../verify/spec-review.js';
+import {blockingFindings, type SpecFinding, type SpecFollowUp} from '../verify/spec-review.js';
 import {object} from './analysis.js';
 import {message, type Execution} from './store.js';
 
@@ -66,7 +66,7 @@ function reviewChain(completed: Map<string, CompletedEntry>, state: TaskState): 
   }
   let id: string | undefined = selected?.id ?? legacyHeads[0];
   const head = id ? completed.get(id) : undefined;
-  if (selected && (head?.snapshot.sha256 !== selected.sha256 || head.record.schema_version !== 2)) {
+  if (selected && (head?.snapshot.sha256 !== selected.sha256 || head.record.schema_version < 2)) {
     throw new Error('任务登记的审查缺失或指纹不符');
   }
   const chain: CompletedEntry[] = [], visited = new Set<string>();
@@ -213,7 +213,7 @@ export async function observeReviews(ctx: ReviewFileContext, exec: Execution, di
     if (!inputs?.previous_review) continue;
     const previous = trusted.get(inputs.previous_review);
     if (!previous || !sameJSON(inputs.previous_findings, previous.record.active_findings)
-        || (record.schema_version === 2 && inputs.previous_review_sha256 !== previous.snapshot.sha256)) {
+        || (record.schema_version >= 2 && inputs.previous_review_sha256 !== previous.snapshot.sha256)) {
       gap('attempt_predecessor', entry.snapshot.path, '尝试的前轮记录或待处理发现无法核对');
       continue;
     }
@@ -238,6 +238,8 @@ export async function observeReviews(ctx: ReviewFileContext, exec: Execution, di
       current_inputs: currentInputs, selected_review: state.spec_review ?? null,
       source_authenticity: 'caller_supplied',
       rounds,
+      blocking_finding_ids: selected ? blockingFindings(selected.record.active_findings).map(f => f.id) : null,
+      review_cycle: state.spec_review_cycle ?? null,
       unresolved_finding_ids: selected?.record.active_findings.map(f => f.id) ?? (rounds.length || broken ? null : []),
     },
   };

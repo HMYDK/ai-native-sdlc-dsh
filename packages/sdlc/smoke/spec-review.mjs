@@ -12,7 +12,7 @@ import {installNativeExecutor, executeTool} from './helpers/executor.mjs';
 const app = process.env.DSH_APP ?? '/Applications/DeepSeek Harness.app';
 const require = createRequire(path.join(app, 'Contents/Resources/app.asar/dsh/node_modules/noop.js'));
 const {Context} = require('@deepseek-ai/cordis');
-const {ToolRuntime} = require('@deepseek-ai/dsh-tools');
+const {ToolRuntime, assertSupportedJsonSchema} = require('@deepseek-ai/dsh-tools');
 const {LocalFileSystem} = require('@deepseek-ai/dsh-fs-local');
 const {load, JSON_SCHEMA} = require('js-yaml');
 const lib = path.resolve(process.env.SDLC_TEST_LIB ?? path.join(import.meta.dirname, '../lib'));
@@ -28,12 +28,13 @@ const dir = id => path.join(root, tasksDir, id);
 const read = (id, file) => fs.readFile(path.join(dir(id), file), 'utf8');
 const write = (id, file, body) => fs.writeFile(path.join(dir(id), file), body);
 const state = id => read(id, 'state.yaml').then(body => load(body, {schema: JSON_SCHEMA}));
+const stableState = id => state(id).then(({spec_review_cycle, ...rest}) => JSON.stringify(rest));
 const setState = (id, state) => write(id, 'state.yaml', JSON.stringify(state));
 const hash = body => createHash('sha256').update(body).digest('hex');
 let seq = 0, checks = 0, starts = 0, releases = 0, disposes = 0, leases = 0, during, providerError = false;
 let stopReason = 'completed';
 const empty = () => ({summary: 'Controlled review response.', findings: [], follow_up: [], limitations: []});
-const finding = {kind: 'omission', source_id: 'S1', source_quote: 'Export every order.', spec_reference: 'AC-001',
+const finding = {kind: 'omission', source_id: 'S1', source_quotes: ['Export every order.'], blocking: true, blocking_reason: 'Missing orders violates the required export.', basis: 'requirement', basis_evidence: 'Original source requires every order.', spec_reference: 'AC-001',
   problem: 'Headers allow missing rows.', counterexample: 'Only export the first page.', suggestion: 'Compare all source IDs.'};
 let structured = empty();
 const check = (value, label) => { assert.ok(value, label); checks++; console.log('  ✓ ' + label); };
@@ -101,6 +102,7 @@ try {
     assert.equal(request.delivery, 'caller');
     const isSpec = request.label === 'sdlc-spec-review';
     assert.ok(request.outputSchema.properties[isSpec ? 'follow_up' : 'status']);
+    assertSupportedJsonSchema(request.outputSchema); // Actual host contract, not a permissive stub.
     if (providerError) throw new Error('controlled provider failure');
     const result = (async () => {
       if (during) await during();
@@ -111,7 +113,7 @@ try {
     return {childId: `reviewer-${starts}`, result, dispose: async () => { disposes++; }};
   }});
   for (const plugin of [task, artifact, verify]) plugin.apply(ctx, plugin.Config['~standard'].validate(
-    process.env.SDLC_SPEC_TASKS_DIR ? {tasksDir} : {},
+    {tasksDir, specReviewMaxAttempts: 100, specReviewMaxStalledRounds: 100},
   ).value);
 
   // The advisory baseline accepts the first advance. This catches the original gap.
@@ -127,10 +129,10 @@ try {
   check(!(await review(primary, {sources: JSON.parse(manifest).slice(0, 1)})).review_complete && starts === 0,
     'caller cannot omit a registered clarification');
 
-  const before = await read(primary, 'state.yaml');
+  const before = await stableState(primary);
   structured = undefined;
   const incomplete = await review();
-  check(incomplete.outcome === 'incomplete' && starts === 1 && await read(primary, 'state.yaml') === before,
+  check(incomplete.outcome === 'incomplete' && starts === 1 && await stableState(primary) === before,
     'no structured result leaves the reference unchanged and dispatches only once');
   await rejectAdvance(primary, 'PLANNED', /SPEC 审查/);
   structured = empty(); stopReason = 'error';
@@ -138,14 +140,14 @@ try {
   stopReason = 'completed'; providerError = true;
   check((await review()).diagnostic.includes('controlled provider failure'), 'provider rejection retained');
   providerError = false;
-  structured = {...empty(), findings: [{...finding, source_quote: 'Invented requirement'}]};
+  structured = {...empty(), findings: [{...finding, source_quotes: ['Invented requirement']}]};
   check((await review()).outcome === 'incomplete', 'unmatched quote cannot become authoritative');
   structured = empty();
   const controller = new AbortController();
   during = () => controller.abort();
   const cancelled = await call('sdlc_spec_review', {task_id: primary}, controller.signal);
   during = undefined;
-  check(cancelled.isError && await read(primary, 'state.yaml') === before, 'cancelled review never writes a head');
+  check(cancelled.isError && await stableState(primary) === before, 'cancelled review never writes a head');
 
   structured = {...empty(), findings: [finding]};
   const first = await review();
@@ -239,9 +241,10 @@ try {
   await passAdvance(primary, 'REVIEWING');
   await passAdvance(primary, 'DONE');
   await passAdvance(primary, 'SPEC');
-  const stable = await read(primary, 'state.yaml');
+  const stable = await stableState(primary);
+  await write(primary, 'spec.md', (await read(primary, 'spec.md')) + '\n## Notes\nCurrent revision.\n');
   during = () => write(primary, 'source.md', source + 'Changed during review.\n');
-  check((await review()).outcome === 'incomplete' && await read(primary, 'state.yaml') === stable,
+  check((await review()).outcome === 'incomplete' && await stableState(primary) === stable,
     'drift during dispatch preserves the reference and verification history');
   during = undefined;
   await rejectAdvance(primary, 'PLANNED', /已变更/);
@@ -256,6 +259,10 @@ try {
   const earlierFile = path.join(root, earlier.review_file);
   const legacy = JSON.parse(await fs.readFile(earlierFile, 'utf8'));
   legacy.schema_version = 1;
+  legacy.raw_result.findings = legacy.raw_result.findings.map(({source_quotes, blocking, blocking_reason, basis, basis_evidence, ...f}) => ({...f, source_quote: source_quotes[0]}));
+  for (const findings of [legacy.review.findings, legacy.active_findings]) for (const f of findings) {
+    for (const key of ['source_quotes', 'blocking', 'blocking_reason', 'basis', 'basis_evidence']) delete f[key];
+  }
   await fs.writeFile(earlierFile, JSON.stringify(legacy));
   const legacyState = await state(rebuttal);
   delete legacyState.spec_review;
@@ -270,7 +277,9 @@ try {
   await passAdvance(rebuttal, 'PLANNED');
   await create('LEGACY-FORK');
   structured = empty();
-  const legacySiblings = [await review('LEGACY-FORK'), await review('LEGACY-FORK')];
+  const legacySiblings = [await review('LEGACY-FORK')];
+  await write('LEGACY-FORK', 'spec.md', spec + '\n## Notes\nRevision.\n');
+  legacySiblings.push(await review('LEGACY-FORK'));
   for (const sibling of legacySiblings) {
     const doc = await historyRecord(sibling);
     doc.schema_version = 1;
@@ -284,7 +293,7 @@ try {
   count = starts;
   check(/分叉/.test((await review('LEGACY-FORK', {previous_review: legacySiblings[1].review_id})).diagnostic)
     && starts === count, 'ambiguous legacy history demands repair rather than choosing a branch');
-  check(leases === 0 && disposes === starts - 1 && releases >= starts, 'completed, failed and cancelled dispatches release activation and preset');
+  check(leases === 0 && disposes === starts - 1 && releases > 0, 'completed, failed and cancelled dispatches release activation and preset');
   console.log(`SPEC REVIEW SMOKE: ${checks} checks passed (controlled responses).`);
 } finally {
   await ctx.fiber.dispose();

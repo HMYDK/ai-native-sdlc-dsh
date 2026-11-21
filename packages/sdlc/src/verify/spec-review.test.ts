@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activeFindings, buildSpecReviewPrompt, parseResponses, parseSpecReview, textHash, type ReviewSource } from './spec-review.js';
+import { activeFindings, blockingFindings, buildSpecReviewPrompt, CitationError, parseResponses, parseSpecReview, textHash, type ReviewSource } from './spec-review.js';
+import {citationOnlyRepair} from '../shared/spec-review-record.js';
 
 const source: ReviewSource = { id: 'S1', path: 'source.md', origin: 'user message', kind: 'original',
   content: 'Export every order. Excel support is explicitly excluded.', sha256: textHash('Export every order. Excel support is explicitly excluded.') };
@@ -8,6 +9,44 @@ const finding = { kind: 'omission', source_id: 'S1', source_quote: 'Export every
   spec_reference: 'AC-001 checks only headers', problem: 'Missing orders would satisfy the AC.',
   counterexample: 'Only the first page is exported.', suggestion: 'Check exported IDs against all source order IDs across pages.' };
 const result = (findings: unknown[] = []) => ({ summary: 'Checked the original requirement and draft.', findings, follow_up: [], limitations: [] });
+const {source_quote, ...rest} = finding;
+const classified = {...rest, source_quotes: [source_quote], blocking: true, blocking_reason: 'Missing orders violates the requirement.',
+  basis: 'requirement', basis_evidence: 'All orders are explicitly required.'};
+const full = {mode: 'full', changed: false} as const;
+
+test('legacy findings remain blocking; only explicit v3 advice may remain without blocking', () => {
+  const legacy = parseSpecReview(result([finding]), [source], [], 'old');
+  assert.equal(blockingFindings(legacy.findings).length, 1);
+  assert.throws(() => parseSpecReview(result([{...finding, blocking: false}]), [source], [], 'old'));
+  const current = parseSpecReview(result([{...classified, blocking: false, blocking_reason: ''}]), [source], [], 'new', full);
+  assert.equal(blockingFindings(current.findings).length, 0);
+  assert.deepEqual(parseResponses(undefined, current.findings, true), []);
+  const follow = parseSpecReview(result(), [source], current.findings, 'next', {mode: 'follow_up', changed: true});
+  assert.deepEqual(activeFindings(follow, current.findings), current.findings, 'unhandled advice is retained, not silently resolved');
+});
+
+test('a follow-up cannot reintroduce routine requirements as blockers; changes and new evidence are explicit', () => {
+  const unchanged = {mode: 'follow_up', changed: false} as const;
+  for (const basis of ['requirement', 'changed_input', 'regression']) {
+    assert.throws(() => parseSpecReview(result([{...classified, basis}]), [source], [], 'r', unchanged));
+  }
+  assert.equal(parseSpecReview(result([{...classified, basis: 'new_evidence'}]), [source], [], 'r', unchanged).findings.length, 1);
+  assert.equal(parseSpecReview(result([{...classified, basis: 'regression'}]), [source], [], 'r', {...unchanged, changed: true}).findings.length, 1);
+  assert.throws(() => parseSpecReview(result([{...classified, blocking_reason: ''}]), [source], [], 'r', full));
+  assert.throws(() => parseSpecReview(result([{...classified, basis_evidence: ''}]), [source], [], 'r', full));
+});
+
+test('segmented quotes are exact; repairs may change citations but cannot drop or reclassify findings', () => {
+  const original = result([{...classified, source_quotes: ['Export every order. … explicitly excluded.']}]);
+  const repaired = result([{...classified, source_quotes: ['Export every order.', 'Excel support is explicitly excluded.']}]);
+  assert.throws(() => parseSpecReview(original, [source], [], 'r', full), CitationError);
+  assert.equal(parseSpecReview(repaired, [source], [], 'r', full).findings.length, 1);
+  assert.ok(citationOnlyRepair(original, repaired));
+  const reordered = Object.fromEntries(Object.entries(repaired).reverse());
+  assert.ok(citationOnlyRepair(original, reordered), 'object key order is not a changed conclusion');
+  assert.ok(!citationOnlyRepair(original, result()));
+  assert.ok(!citationOnlyRepair(original, result([{...classified, blocking: false}])));
+});
 
 test('a concrete source-backed counterexample is preserved; an empty result is feedback, never approval', () => {
   const review = parseSpecReview(result([finding]), [source], [], 'round1');

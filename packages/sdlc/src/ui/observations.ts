@@ -6,8 +6,10 @@ import {reviewWorkspace, type ReviewFileContext} from '../task/spec-review.js';
 import {parseTaskState} from '../task/state.js';
 
 export interface SpecReviewSummary {
-  status: 'not_observed' | 'needs_inputs' | 'pending' | 'legacy' | 'open' | 'stale' | 'closed' | 'unavailable';
+  status: 'not_observed' | 'needs_inputs' | 'pending' | 'legacy' | 'open' | 'stale' | 'closed' | 'unavailable' | 'running' | 'needs_decision';
   unresolved: number | null;
+  advisory: number | null;
+  budget?: {used: number; limit: number};
   recordPath: string | null;
   incompleteHistory: boolean;
 }
@@ -30,8 +32,8 @@ export async function readBoardObservations(
   const exec = {agent: {session: {header: {cwd: repoRoot}}}, signal};
   const dir = join(repoRoot, taskDir);
   const reviews = await observeReviews(ctx, exec, dir, state, () => {});
-  const {chain_status, current_inputs, status: historyStatus, unresolved_finding_ids, selected_review, rounds} = reviews.observations;
-  const unresolved = unresolved_finding_ids?.length ?? null;
+  const {chain_status, current_inputs, status: historyStatus, unresolved_finding_ids, blocking_finding_ids, selected_review, rounds} = reviews.observations;
+  const unresolved = blocking_finding_ids?.length ?? null;
   let status: SpecReviewSummary['status'] = 'not_observed';
   if (current_inputs === 'changed') status = 'stale';
   else if (chain_status === 'broken' || (chain_status === 'anchored' && current_inputs !== 'match')) status = 'unavailable';
@@ -39,9 +41,13 @@ export async function readBoardObservations(
   else if (historyStatus === 'incomplete') status = 'unavailable';
   else if (chain_status === 'legacy') status = 'legacy';
   else if (state.status === 'SPEC') status = state.artifacts.source && state.artifacts.intent && state.artifacts.spec ? 'pending' : 'needs_inputs';
+  if (state.spec_review_cycle?.status === 'running') status = 'running';
+  else if (state.spec_review_cycle?.status === 'needs_decision' && status !== 'closed') status = 'needs_decision';
   const specReview: SpecReviewSummary = {
     status,
     unresolved: chain_status === 'anchored' ? unresolved : null,
+    advisory: chain_status === 'anchored' && unresolved !== null ? (unresolved_finding_ids?.length ?? 0) - unresolved : null,
+    ...(state.spec_review_cycle ? {budget: {used: state.spec_review_cycle.used, limit: state.spec_review_cycle.limit}} : {}),
     recordPath: rounds.find(round => round.trusted_chain && round.review_id === selected_review?.id)?.record_path ?? null,
     incompleteHistory: historyStatus === 'incomplete',
   };

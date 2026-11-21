@@ -34,7 +34,9 @@ assert.ok(reasoningEffort === undefined || ['off', 'low', 'high', 'max'].include
 const tool = process.env.SPEC_EVAL_TOOL ?? 'sdlc_spec_review';
 assert.ok(['sdlc_spec_review', 'sdlc_verify'].includes(tool), 'Unsupported evaluation tool');
 const delivery = tool === 'sdlc_verify';
-const limits = {review_activations: 1, wall_ms: 480000, output_tokens_per_request: outputTokens,
+const activations = Number(process.env.SPEC_EVAL_ACTIVATIONS ?? '1');
+assert.ok([1, 2].includes(activations), 'Allow one activation, or explicitly two for citation repair');
+const limits = {review_activations: activations, wall_ms: 480000, output_tokens_per_request: outputTokens,
   observed_tokens: delivery ? 200000 : 80000, steps: delivery ? 10 : 12, cancellation_grace_ms: 8000};
 const report = {slot: Number(slot), task: taskId, tool, started_at: new Date().toISOString(), outcome: 'preparing',
   provider: 'deepseek-account', model: 'deepseek-v4-pro', requested_reasoning_effort: reasoningEffort ?? null, limits,
@@ -162,17 +164,25 @@ try {
   assert.equal(report.parent_model_calls, 0);
   if (!delivery) {
     const gated = await fs.access(path.join(profileDir, 'node_modules/@ai-native-sdlc-plugin/dsh-sdlc/lib/task/spec-review.js')).then(() => true, () => false);
-    if (gated && report.outcome === 'completed') {
+    if (gated) {
       const {load, JSON_SCHEMA} = require('js-yaml');
       const before = load(initial, {schema: JSON_SCHEMA});
       const after = load(finalState, {schema: JSON_SCHEMA});
-      const {spec_review: ref, updated: _at, ...stableAfter} = after;
-      const {spec_review: _previous, updated: _before, ...stableBefore} = before;
+      const {spec_review: ref, updated: _at, spec_review_cycle: cycle, ...stableAfter} = after;
+      const {spec_review: previous, updated: _before, spec_review_cycle: previousCycle, ...stableBefore} = before;
       assert.deepEqual(stableAfter, stableBefore);
-      const {review_id, review_file} = report.tool_result.value;
-      assert.equal(ref.id, review_id);
-      assert.equal(ref.sha256, createHash('sha256').update(await fs.readFile(path.join(workspace, review_file))).digest('hex'));
-      report.only_review_reference_updated = true;
+      report.review_cycle = cycle ?? null;
+      if (cycle) assert.ok(cycle.used >= (previousCycle?.used ?? 0));
+      if (report.outcome === 'completed') {
+        const {review_id, review_file} = report.tool_result.value;
+        assert.equal(ref.id, review_id);
+        assert.equal(ref.sha256, createHash('sha256').update(await fs.readFile(path.join(workspace, review_file))).digest('hex'));
+        report.only_review_reference_and_budget_updated = true;
+      } else {
+        assert.deepEqual(ref, previous);
+        assert.equal(after.updated, before.updated);
+        report.only_review_budget_updated = true;
+      }
     } else {
       assert.equal(report.state_unchanged, true);
     }

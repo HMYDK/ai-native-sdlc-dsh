@@ -1,7 +1,8 @@
 /** On-disk review protocol shared by the producer and the task gate. */
+import {isDeepStrictEqual} from 'node:util';
 import {
   activeFindings, object, parseResponses, parseSpecReview, SOURCE_KINDS, text, textHash,
-  type AuthorResponse, type ReviewSource, type SpecFinding, type SpecReview,
+  type AuthorResponse, type ReviewSource, type SpecFinding, type SpecReview, type SpecReviewPolicy,
 } from '../verify/spec-review.js';
 import type {VerificationRecord} from '../verify/recording.js';
 
@@ -25,9 +26,12 @@ export interface ReviewInputs {
   previous_review_sha256?: string;
   previous_findings: SpecFinding[];
   responses: AuthorResponse[];
+  policy?: SpecReviewPolicy;
+  closed_findings?: ClosedSpecFinding[];
 }
+export type ClosedSpecFinding = SpecFinding & {resolution: 'addressed' | 'withdrawn'; resolution_evidence: string};
 export interface ReviewRecord {
-  schema_version: 1 | 2;
+  schema_version: 1 | 2 | 3;
   task: string;
   review_id: string;
   review_file: string;
@@ -43,6 +47,7 @@ export interface ReviewRecord {
   active_findings?: SpecFinding[];
   reviewer_session?: string;
   diagnostic?: string;
+  citation_repair?: {original: unknown; error: string};
   events: {at: string; kind: VerificationRecord['kind']; data: Record<string, unknown>}[];
 }
 
@@ -51,7 +56,12 @@ export type CompletedReview = ReviewRecord & {
   review: SpecReview;
   active_findings: SpecFinding[];
 };
-export const sameJSON = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
+// YAML serialization sorts artifact keys; model responses may reorder object
+// properties too. Compare JSON values, preserving array order, not key order.
+export const sameJSON = (left: unknown, right: unknown): boolean => {
+  const json = (value: unknown) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  return isDeepStrictEqual(json(left), json(right));
+};
 export const reviewFilename = (id: string): string => `spec-reviews/${id}.json`;
 
 export function parseSpecReviewRef(raw: unknown): SpecReviewRef {
@@ -104,9 +114,37 @@ export function reviewInputIdentity(inputs: Pick<ReviewInputs, 'intent' | 'spec'
 export function assertReviewPredecessor(current: CompletedReview, previous?: {record: CompletedReview; snapshot: Pick<Snapshot, 'sha256'>}): void {
   if (current.inputs.previous_review !== previous?.record.review_id
       || !sameJSON(current.inputs.previous_findings, previous?.record.active_findings ?? [])
-      || (current.schema_version === 2 && current.inputs.previous_review_sha256 !== previous?.snapshot.sha256)) {
+      || (current.schema_version >= 2 && current.inputs.previous_review_sha256 !== previous?.snapshot.sha256)) {
     throw new Error('复审链与前轮记录或未解决发现不一致');
   }
+  if (current.schema_version === 3 && (!sameJSON(current.inputs.closed_findings, closedReviewFindings(previous?.record))
+      || !sameJSON(current.inputs.policy, reviewPolicy(current.inputs, previous?.record)))) {
+    throw new Error('复审范围或已收口发现与前轮不一致');
+  }
+}
+
+export function closedReviewFindings(previous?: CompletedReview): ClosedSpecFinding[] {
+  if (!previous) return [];
+  const closed = new Map((previous.inputs.closed_findings ?? []).map(f => [f.id, f]));
+  for (const follow of previous.review.follow_up) {
+    if (follow.result !== 'addressed' && follow.result !== 'withdrawn') continue;
+    const finding = previous.inputs.previous_findings.find(f => f.id === follow.finding_id)!;
+    closed.set(finding.id, {...finding, resolution: follow.result, resolution_evidence: follow.evidence});
+  }
+  if (closed.size > 128) throw new Error('已收口发现超过 128 项，请拆分任务并保留原审查链');
+  return [...closed.values()];
+}
+
+export function reviewPolicy(current: Pick<ReviewInputs, 'intent' | 'spec' | 'source_manifest' | 'sources'>, previous?: CompletedReview): SpecReviewPolicy {
+  return {mode: previous ? 'follow_up' : 'full', changed: !!previous && !sameJSON(reviewInputIdentity(current), reviewInputIdentity(previous.inputs))};
+}
+
+export function reviewChanges(current: ReviewInputs, previous?: CompletedReview) {
+  const snapshots = (inputs: ReviewInputs) => [inputs.intent, inputs.spec, ...inputs.sources, ...(inputs.source_manifest ? [inputs.source_manifest] : [])];
+  const before = new Map((previous ? snapshots(previous.inputs) : []).map(s => [s.path, s.sha256]));
+  const after = new Map(snapshots(current).map(s => [s.path, s.sha256]));
+  return [...new Set([...before.keys(), ...after.keys()])].filter(p => before.get(p) !== after.get(p))
+    .map(path => ({path, before_sha256: before.get(path), after_sha256: after.get(path)}));
 }
 
 function checkSnapshot(raw: unknown): void {
@@ -118,18 +156,19 @@ function checkSnapshot(raw: unknown): void {
 export function parseCompletedReview(raw: unknown, task: string, id: string, file: string): CompletedReview {
   const doc = object(raw, 'SPEC 审查记录') as unknown as ReviewRecord;
   const terminal = Array.isArray(doc.events) ? doc.events.at(-1) : undefined;
-  if (!REVIEW_ID.test(id) || ![1, 2].includes(doc.schema_version) || doc.task !== task || doc.review_id !== id
+  if (!REVIEW_ID.test(id) || ![1, 2, 3].includes(doc.schema_version) || doc.task !== task || doc.review_id !== id
       || doc.review_file !== file || doc.outcome !== 'completed' || doc.review_complete !== true || !doc.finished_at
       || !doc.inputs || !Array.isArray(doc.active_findings) || typeof doc.reviewer_session !== 'string'
       || !doc.reviewer_session || !Array.isArray(doc.events)
       || !doc.events.some(event => event?.kind === 'attempt_session' && event.data?.session_id === doc.reviewer_session)
       || terminal?.kind !== 'finished' || terminal.data?.outcome !== 'completed' || terminal.data?.review_complete !== true
-      || (doc.schema_version === 2 && !doc.events.some(event => event?.kind === 'attempt_finished'
+      || (doc.schema_version >= 2 && !doc.events.some(event => event?.kind === 'attempt_finished'
         && event.data?.session_id === doc.reviewer_session && event.data?.stopReason === 'completed'))) {
     throw new Error('记录不是本任务完整的独立 SPEC 审查');
   }
   const inputs = checkReviewInputs(doc);
-  const review = parseSpecReview(doc.raw_result, inputs.sources, inputs.previous_findings, id);
+  const review = parseSpecReview(doc.raw_result, inputs.sources, inputs.previous_findings, id, doc.schema_version === 3 ? inputs.policy : undefined);
+  if (doc.citation_repair && !citationOnlyRepair(doc.citation_repair.original, doc.raw_result)) throw new Error('引用修复修改了审查结论');
   if (!sameJSON(doc.review, review) || !sameJSON(doc.active_findings, activeFindings(review, inputs.previous_findings))) {
     throw new Error('已保存的结果与重新解析的发现或收口状态不一致');
   }
@@ -140,7 +179,7 @@ export function parseCompletedReview(raw: unknown, task: string, id: string, fil
 export function parseReviewAttempt(raw: unknown, task: string, id: string, file: string): ReviewRecord {
   const doc = object(raw, 'SPEC 审查记录') as unknown as ReviewRecord;
   if (doc.outcome === 'completed') return parseCompletedReview(raw, task, id, file);
-  if (!REVIEW_ID.test(id) || ![1, 2].includes(doc.schema_version) || doc.task !== task || doc.review_id !== id
+  if (!REVIEW_ID.test(id) || ![1, 2, 3].includes(doc.schema_version) || doc.task !== task || doc.review_id !== id
       || doc.review_file !== file || doc.review_complete !== false || !Array.isArray(doc.events)
       || doc.review !== undefined || doc.active_findings !== undefined
       || !['running', 'incomplete', 'cancelled'].includes(doc.outcome)) {
@@ -169,9 +208,25 @@ function checkReviewInputs(doc: ReviewRecord): ReviewInputs {
   if (inputs.previous_review === undefined) {
     if (inputs.previous_findings.length || inputs.previous_review_sha256 !== undefined) throw new Error('前轮引用缺失');
   } else if (typeof inputs.previous_review !== 'string' || !REVIEW_ID.test(inputs.previous_review) || inputs.previous_review === doc.review_id
-      || (doc.schema_version === 2 && !SHA256.test(inputs.previous_review_sha256 ?? ''))) {
+      || (doc.schema_version >= 2 && !SHA256.test(inputs.previous_review_sha256 ?? ''))) {
     throw new Error('前轮引用不合法');
   }
-  parseResponses(inputs.responses, inputs.previous_findings);
+  if (doc.schema_version === 3 && (!inputs.policy || !['full', 'follow_up'].includes(inputs.policy.mode)
+      || typeof inputs.policy.changed !== 'boolean' || !Array.isArray(inputs.closed_findings)
+      || inputs.closed_findings.length > 128)) throw new Error('新版审查缺少范围或收口历史');
+  parseResponses(inputs.responses, inputs.previous_findings, doc.schema_version === 3);
   return inputs;
+}
+
+/** Repair is limited to exact citations; it cannot drop findings or change their disposition. */
+export function citationOnlyRepair(original: unknown, repaired: unknown): boolean {
+  const withoutQuotes = (value: unknown) => {
+    const raw = object(value, '引用修复');
+    if (!Array.isArray(raw.findings)) throw new Error('引用修复缺少 findings');
+    return {...raw, findings: raw.findings.map(value => {
+      const {source_quotes: _quotes, ...finding} = object(value, 'finding');
+      return finding;
+    })};
+  };
+  return sameJSON(withoutQuotes(original), withoutQuotes(repaired));
 }

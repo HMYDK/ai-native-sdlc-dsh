@@ -146,7 +146,7 @@ export async function observeTask(ctx: Context, exec: Execution, task: TaskManif
   const usage = await taskUsage(task, reviews, store, gap);
   const complete = gaps.length === 0 && state.status === 'DONE' && !!delivery.verification?.record_path
     && reviews.observations.chain_status === 'anchored' && reviews.observations.current_inputs === 'match'
-    && rounds.every(round => round.outcome !== 'running') && reviews.observations.unresolved_finding_ids?.length === 0
+    && rounds.every(round => round.outcome !== 'running') && reviews.observations.blocking_finding_ids?.length === 0
     && delivery.outcomes.length > 0 && delivery.outcomes.every(outcome => outcome.status !== 'unverified');
   return {
     spec_review_observations: reviews.observations,

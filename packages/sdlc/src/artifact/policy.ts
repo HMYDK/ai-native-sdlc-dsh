@@ -30,7 +30,7 @@ export const ARTIFACT_POLICY_TEXT = [
   '  - Source 承诺真实行为/构建时，不能因为某个依赖没被点名就把它当成 out-of-scope；范围冲突要写清并请求澄清。',
   '  - 首次进入 PLANNED 或更后续阶段登记整个 Spec；登记后包括说明文字的修改都要回到 SPEC 重新登记。',
   '  - 进入 SPEC 时登记用户原文 source。涉及多份原文或确认澄清时，还要登记完整 spec_sources 清单。',
-  '  - 调用 `sdlc_spec_review(task_id)` 检查当前草稿的遗漏、范围偏移和验收反例。现有审核记录必须匹配登记的资料，且发现全部收口，才能向前进入 PLANNED 或之后阶段。',
+  '  - 调用 `sdlc_spec_review(task_id)` 检查当前草稿的遗漏、范围偏移和验收反例。现有审核记录必须匹配登记的资料，且阻塞项全部收口，才能向前进入 PLANNED 或之后阶段。',
   '  - 根据发现修改草稿或提供反证；复审带 previous_review 与逐项 responses。涉及需求解释权时提出具体问题请用户确认。',
   '- `plan.md`：Files that change / Order of work / Risks / **Proof**',
   '  - `Proof` 是验证阶段对账的依据——“计划里承诺的证据”要能对得上。',

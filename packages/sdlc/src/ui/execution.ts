@@ -383,7 +383,7 @@ export async function readExecution(fs: FileSystem, options: ReadOptions): Promi
     const boundRound = delivery && output.rounds.find(round => round.id === delivery.run);
     if (boundRound) boundRound.delivery = delivery.summary;
   } catch {
-    output.specReview = {status: 'unavailable', unresolved: null, recordPath: null, incompleteHistory: true};
+    output.specReview = {status: 'unavailable', unresolved: null, advisory: null, recordPath: null, incompleteHistory: true};
   }
   // 用登记的完整问题数（findingTotal），不用当前筛选页的 findings：筛选零命中不能把有记录的任务降为 unavailable。
   output.status = output.rounds.length || output.repairs.length || output.findingTotal || output.activities.length ? output.issues.length ? 'partial' : 'recorded' : 'unavailable';

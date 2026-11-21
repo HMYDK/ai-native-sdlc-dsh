@@ -327,6 +327,7 @@ export function apply(ctx: Context, config: SdlcTaskConfig): void {
             missing_on_disk: { type: 'array', required: true, items: { type: 'string' } },
             next_required: { type: 'array', required: true, items: { type: 'string' } },
             spec_review_id: { type: 'string' },
+            spec_review_cycle: {type: 'json'},
             workflow: {type: 'json'},
             history: { type: 'array', required: true, items: { type: 'string' } },
           },
@@ -342,6 +343,7 @@ export function apply(ctx: Context, config: SdlcTaskConfig): void {
             missing_on_disk?: unknown;
             next_required?: unknown;
             spec_review_id?: string;
+            spec_review_cycle?: {status: string; used: number; limit: number};
             workflow?: {issues?: {id:string;status:string;description:string}[]};
           };
           const list = (x: unknown) => (Array.isArray(x) && x.length ? x.join(', ') : '（无）');
@@ -355,6 +357,7 @@ export function apply(ctx: Context, config: SdlcTaskConfig): void {
                 `当前状态缺失：${list(o.missing_for_status)}`,
                 `磁盘上找不到：${list(o.missing_on_disk)}`,
                 `下一状态所需：${list(o.next_required)}`,
+                ...(o.spec_review_cycle ? [`SPEC 审查派发：${o.spec_review_cycle.used}/${o.spec_review_cycle.limit} (${o.spec_review_cycle.status})`] : []),
                 ...(o.spec_review_id ? [`登记的 SPEC 审查：${o.spec_review_id}`] : []),
                 ...(o.workflow?.issues ?? []).filter(i => i.status !== 'resolved').map(i => `${i.id} [${i.status}] ${i.description}`),
               ].join('\n'),
@@ -388,6 +391,7 @@ export function apply(ctx: Context, config: SdlcTaskConfig): void {
           missing_for_status: report.missingForStatus,
           missing_on_disk: report.missingOnDisk,
           next_required: nextRequired,
+          ...(state.spec_review_cycle ? {spec_review_cycle: JSON.parse(JSON.stringify(state.spec_review_cycle))} : {}),
           ...(state.spec_review ? {spec_review_id: state.spec_review.id} : {}),
           ...(state.workflow ? {workflow: JSON.parse(JSON.stringify(state.workflow))} : {}),
           history: state.history.map((h) => `${h.at} ${h.from}→${h.to}: ${h.reason}`),
