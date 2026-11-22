@@ -95,8 +95,15 @@ try {
     if(mode==='unknown') rows[2]={...rows[2],criterion_id:'AC-999'};
     if(mode==='no-evidence') rows[2]={...rows[2],evidence:''};
     if(['not_met','cannot_tell'].includes(mode))rows[2]={...rows[2],result:mode};
+    const gap = mode.endsWith('-gap') ? {
+      unverified:['Controlled unverified behavior'],
+      ...(mode==='unknown-gap' ? {} : {unverified_scope:[{index:0,
+        impact:mode==='outside-gap'?'outside_scope':'required',
+        criterion_ids:mode==='required-gap'?['AC-003']:[],
+        reason:mode==='outside-gap'?'Source explicitly excludes an independent docs site.':'AC-003 / promised delivery behavior has not been observed.'}]}),
+    } : {};
     if(during)await during();
-    return {childId:'verifier-'+starts,result:Promise.resolve({output:[],stopReason:'completed',structured:{status:'approve',summary:'Controlled verdict',findings:[],criteria_results:rows,...(issueResults.length?{issue_results:issueResults}:{})}}),dispose:()=>{}};
+    return {childId:'verifier-'+starts,result:Promise.resolve({output:[],stopReason:'completed',structured:{status:'approve',summary:'Controlled verdict',findings:[],criteria_results:rows,...gap,...(issueResults.length?{issue_results:issueResults}:{})}}),dispose:()=>{}};
   }});
   for(const plugin of [task,artifact,verify])plugin.apply(ctx,plugin.Config['~standard'].validate({}).value);
 
@@ -149,6 +156,24 @@ try {
       mode=kind;const id='INVALID-'+kind.replaceAll('_','-').toUpperCase();await create(id);r=await verifyTask(id);
       check(!r.isError&&r.value.status!=='approve',kind+' cannot approve');await complete(id,false);
     }
+    for (const kind of ['required-gap','delivery-gap','unknown-gap','outside-gap']) {
+      mode=kind;const id=kind.toUpperCase();await create(id);r=await verifyTask(id);
+      check(!r.isError && r.value.status===(kind==='outside-gap'?'approve':'needs_human'),kind+' passes the real tool output schema with a consistent verdict');
+      if(kind==='required-gap') {
+        const saved=await state(id),doc=JSON.parse(await fs.readFile(path.join(dir(id),saved.artifacts.verification),'utf8'));
+        check(doc.raw_verdict.status==='approve'&&doc.raw_verdict.criteria_results[2].result==='met','original optimistic model verdict is preserved');
+        check(doc.verdict.status==='needs_human'&&doc.verdict.criteria_results[2].result==='cannot_tell','effective AC and overall verdict both reflect the gap');
+        check(saved.workflow.issues.some(i=>i.criterion_id==='AC-003'&&i.blocking),'affected AC remains an unresolved task issue');
+      }
+      await complete(id,kind==='outside-gap');
+    }
+    mode='all';await create('SCOPE-RECHECK');r=await verifyTask('SCOPE-RECHECK');assert.ok(!r.isError);
+    const recheckState=await state('SCOPE-RECHECK'),recheckFile=path.join(dir('SCOPE-RECHECK'),recheckState.artifacts.verification);
+    const recheckDoc=JSON.parse(await fs.readFile(recheckFile,'utf8'));
+    recheckDoc.verdict.unverified=['Required delivery evidence is unavailable'];
+    recheckDoc.verdict.unverified_scope=[{index:0,impact:'required',criterion_ids:['AC-003'],reason:'Cannot establish failure rollback.'}];
+    await fs.writeFile(recheckFile,JSON.stringify(recheckDoc));
+    await complete('SCOPE-RECHECK',false);
     mode='all';await create('DURING');during=()=>fs.appendFile(path.join(dir('DURING'),'spec.md'),'\nEdited during verification.\n');
     r=await verifyTask('DURING');during=undefined;
     check(r.isError||r.value.status!=='approve','Spec edit during verifier execution cannot approve');

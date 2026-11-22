@@ -1,5 +1,6 @@
 /** One contract for Spec authoring, stage gates, verification and read-only reporting. */
 import {createHash} from 'node:crypto';
+import {checkEvidenceConsistency} from './evidence-consistency.js';
 
 export interface AcceptanceCriterion { id: string; text: string }
 export interface AcceptanceRegistration {
@@ -100,8 +101,10 @@ export function additionalCriteria(values: string[] = []): AcceptanceCriterion[]
 }
 
 export interface AcceptanceCoverage { expected: number; answered: number; met: number; missing: string[]; errors: string[] }
-export function acceptanceCoverage(entries: AcceptanceCriterion[], raw: unknown): AcceptanceCoverage {
-  const results = Array.isArray(raw) ? raw.map(object) : [], seen = new Map<string, number>(), errors: string[] = [];
+export function acceptanceCoverage(entries: AcceptanceCriterion[], raw: unknown, evidence?: {unverified?: unknown; unverified_scope?: unknown}): AcceptanceCoverage {
+  const consistency = checkEvidenceConsistency(entries.map(c => c.id), raw, evidence?.unverified, evidence?.unverified_scope);
+  const results = Array.isArray(consistency.results) ? consistency.results.map(object) : [], seen = new Map<string, number>(), errors = [...consistency.errors];
+  if (consistency.blocking && !errors.length) errors.push('仍有影响本次验收/交付的未验证事项');
   const valid = new Map<string, string>();
   if (!Array.isArray(raw)) errors.push('缺少逐项验收结果');
   for (const result of results) {
@@ -148,12 +151,14 @@ export function summarizeAcceptance(raw: unknown, specPath: string | undefined, 
   const doc = object(document), verdict = object(doc.verdict);
   if (doc.schema_version !== 3) return {...empty(),status:'legacy',errors:['历史裁决未核对完整验收范围']};
   // Even invalid documents show actual missing ACs rather than declaring 1/1 complete.
-  const coverage = acceptanceCoverage(entries,verdict.criteria_results);
+  const coverage = acceptanceCoverage(entries,verdict.criteria_results,verdict);
   try {
     const checked = verificationAcceptance(doc,registration);
-    const all = acceptanceCoverage(checked.entries,verdict.criteria_results);
-    // Additional checks do not count as mandatory Spec requirements on the board.
-    coverage.errors = all.errors;
-    return {...coverage,status:verdict.status === 'approve' && all.met === all.expected && !all.errors.length ? 'verified' : 'incomplete'};
+    const all = acceptanceCoverage(checked.entries,verdict.criteria_results,verdict);
+    // Resolve gaps against the full range first: one gap may reference both AC and EXTRA IDs.
+    // Additional checks still do not count as mandatory Spec requirements on the board.
+    const normalized = checkEvidenceConsistency(checked.entries.map(c => c.id),verdict.criteria_results,verdict.unverified,verdict.unverified_scope);
+    const mandatory = acceptanceCoverage(entries,normalized.results);
+    return {...mandatory,errors:all.errors,status:verdict.status === 'approve' && all.met === all.expected && !all.errors.length ? 'verified' : 'incomplete'};
   } catch (e) {return {...coverage,status:'incomplete',errors:[...coverage.errors,(e as Error).message]};}
 }

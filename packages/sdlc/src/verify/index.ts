@@ -328,8 +328,11 @@ export function apply(ctx: Context, config: SdlcVerifyConfig): void {
         test_evidence: {
           type: 'string',
           description:
-            'The exact test command(s) and observed output. The verifier re-checks this rather than trusting it. ' +
-            'Omit if you have no evidence — that is itself a finding.',
+            'Author self-check handoff: summarize results by AC ID (passed, failed, not run, or awaiting rerun), ' +
+            'exact commands or actions, expected vs observed results, and evidence file paths. Include execution time, ' +
+            'environment/data identifiers and the tested code revision (including relevant uncommitted changes). ' +
+            'Keep failure/fix/rerun history and current gaps explicit. The verifier independently re-checks this; ' +
+            'author self-checks are not independent verification. Omit if no evidence exists; do not invent results.',
         },
         scope: {
           type: 'string',
@@ -682,6 +685,9 @@ export function apply(ctx: Context, config: SdlcVerifyConfig): void {
       '明确遗漏由作者修订 Spec；有反证就逐项回应；需求取舍或实质争议才请用户澄清。',
       '复审传 previous_review 与全部未解决阻塞项的 responses；检查 review_complete，失败不能当作无发现。',
       '向前进入 PLANNED 或后续阶段需要有效审查且没有未解决阻塞项。输入不变可以继续使用登记的审查，交付裁决仍由 sdlc_verify 负责。',
+      '',
+      '实现阶段先按计划完成自检、修复和受影响检查的重跑。交接时通过 test_evidence 提供当前结果摘要、失败/未执行项及证据文件位置；任务已登记的证据文件会随 artifacts 交给验证者。',
+      '自检通过只代表作者观察到的结果；修复后新增的测试数量不能算作上一轮独立验证已确认。最终独立验证复核当前版本，不能用旧裁决为后续改动背书。',
       '',
       '不要自己宣布任务完成。在报告完成之前，先调用 `sdlc_verify` 取得独立裁决。',
       '',

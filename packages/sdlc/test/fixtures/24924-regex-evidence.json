@@ -1,0 +1,40 @@
+{
+  "source": {
+    "task": "24924-REGEX",
+    "file": "verifications/5b2f75b9-88db-495a-82cd-52c74e761c91.json",
+    "at": "2026-11-22T02:20:06.021Z",
+    "original_status": "needs_human",
+    "note": "仅摘录 AC-006 与原 unverified[2]；scope_annotation 是本次人工标注，非原模型输出。approve 场景仅是隔离一致性缺口的反事实探针。"
+  },
+  "criteria": [
+    {
+      "id": "AC-006",
+      "text": "写入字段与标准词路径一致：`Suggest`（小结建议已锁定则跳过）与 `analysis`/`analysisType=3`（仅当规则配置了阳性指标解读，且后续「诊断结论解释补齐」不覆盖）；不设置 `rawSuggest`/`suggestType` 的新值（`suggestType` 现有非空值由 `batchUpdateSuggest` 原样写回、值不变），不改其它字段。"
+    }
+  ],
+  "verdict": {
+    "status": "needs_human",
+    "summary": "AC-006 的静态检查与真实落库证据存在缺口（原裁决局部摘录）",
+    "findings": [],
+    "criteria_results": [
+      {
+        "criterion_id": "AC-006",
+        "result": "met",
+        "evidence": "sed -n '324,343p' SuggestRuleAfterHandelComponent.java → 仅未锁定(SummarySuggestGuard)时 setSuggest；suggestExplain 非空才 setAnalysis + ANALYSIS_TYPE_RULE_SPECIFIED；src/main/resources/mapper/VocapatientconclusionMapper.xml:1305-1320 的 batchUpdateSuggest 只更新 Suggest/analysis/analysisType/suggestType，不更新 rawSuggest，且 suggestType 只写回现有非空值。未执行真实 DB 写入。"
+      }
+    ],
+    "unverified": [
+      "AC-003/AC-004/AC-005/AC-006/AC-011 的真实患者规则执行与 batchUpdateSuggest 落库：单测用 Mockito mock mapper 并只捕获入参，未运行 suggestRun/主流程；锁定结论、后续“诊断结论解释补齐”不覆盖 analysisType=3 也未实测。"
+    ]
+  },
+  "scope_annotation": [
+    {
+      "index": 0,
+      "impact": "required",
+      "criterion_ids": [
+        "AC-006"
+      ],
+      "reason": "AC-006 承诺真实字段写入、锁定行为及后续流程不覆盖；原裁决明确这些路径未执行。"
+    }
+  ]
+}

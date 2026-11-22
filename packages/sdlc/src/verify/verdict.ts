@@ -10,6 +10,7 @@
 
 import {createHash} from 'node:crypto';
 import {acceptanceCoverage, type AcceptanceCriterion} from '../shared/acceptance.js';
+import {checkEvidenceConsistency, type UnverifiedScope} from '../shared/evidence-consistency.js';
 import type { ObjectJsonSchema, ValueSchemaSpec } from '@deepseek-ai/dsh-tools';
 
 /** 裁决状态。`needs_human` 是刻意保留的第三条路——见 VERDICT_SCHEMA 的说明。 */
@@ -79,6 +80,8 @@ export interface Verdict {
   summary: string;
   findings: Finding[];
   unverified?: string[];
+  /** Explicit scope for each unverified item; prose alone cannot establish that a gap is harmless. */
+  unverified_scope?: UnverifiedScope[];
   /** 逐条验收标准的裁决。调用方给了 criteria 时必须逐条覆盖。 */
   criteria_results?: CriterionResult[];
   /**
@@ -132,7 +135,14 @@ export function enforceCriteriaPolicy(
   mode: 'legacy' | 'ids' = 'legacy',
 ): Verdict & { verifier_session?: string } {
   const findings: Finding[] = [...(verdict.findings ?? [])];
-  const results = Array.isArray(verdict.criteria_results) ? verdict.criteria_results : [];
+  const originalResults = Array.isArray(verdict.criteria_results) ? verdict.criteria_results : [];
+  const entries = criterionEntries(criteria);
+  const useIds = mode === 'ids' || originalResults.some(r => r.criterion_id !== undefined);
+  const aligned = useIds ? originalResults : originalResults.map((result,i) => ({...result,criterion_id:
+    (result.criterion?.trim() ? entries.find(c=>c.text.trim()===result.criterion!.trim()) : entries[i])?.id}));
+  const consistency = checkEvidenceConsistency(entries.map(c => c.id), aligned, verdict.unverified, verdict.unverified_scope);
+  // Input rows are CriterionResult; normalization only changes met to cannot_tell and appends its basis.
+  const results = consistency.results as CriterionResult[];
   let status = verdict.status;
   const notes: string[] = [];
   const errors: string[] = [];
@@ -157,11 +167,7 @@ export function enforceCriteriaPolicy(
       });
     }
   } else {
-    const entries = criterionEntries(criteria);
-    const useIds = mode === 'ids' || results.some(r => r.criterion_id !== undefined);
-    const aligned = useIds ? results : results.map((result,i) => ({...result,criterion_id:
-      (result.criterion?.trim() ? entries.find(c=>c.text.trim()===result.criterion!.trim()) : entries[i])?.id}));
-    const coverage = acceptanceCoverage(entries,aligned);
+    const coverage = acceptanceCoverage(entries,results);
     errors.push(...coverage.errors);
     if (new Set(entries.map(c=>c.id)).size !== entries.length || entries.some(c => !c.text.trim() || !c.id.trim())) errors.push('输入验收标准为空或重复');
     const missing = entries.filter(c => coverage.missing.includes(c.id)).map(c => c.text);
@@ -195,10 +201,17 @@ export function enforceCriteriaPolicy(
     }
   }
 
+  errors.push(...consistency.errors);
+  if (consistency.adjusted.length) notes.push('证据一致性检查：' + consistency.adjusted.join(', ') + ' 有关联的未验证事项，已从 met 更正为 cannot_tell；原始裁决保留。');
+  if (consistency.blocking && status === 'approve') {
+    status = 'needs_human';
+    notes.push('**已降级为 needs_human**：未验证事项影响本次验收/交付，或其影响尚未明确。');
+  }
   if (status === 'approve' && findings.some(f => f.severity === 'blocking')) {
     status = 'reject'; notes.push('存在阻断问题，不能判为 approve。');
   }
-  return {...verdict, status, findings, verifier_session: sessionId, raw_status: verdict.status,
+  return {...verdict, status, findings, verifier_session: sessionId, raw_status: verdict.raw_status ?? verdict.status,
+    ...(verdict.criteria_results !== undefined ? {criteria_results: results} : {}),
     ...(errors.length ? {criteria_errors: errors} : {}),
     summary: [verdict.summary, ...notes].join('\n\n')};
 }
@@ -266,6 +279,13 @@ export const VERDICT_SCHEMA: ObjectJsonSchema = {
       type: 'array',
       items: { type: 'string' },
     },
+    unverified_scope: {
+      type: 'array', items: {type: 'object', additionalProperties: false,
+        required: ['index', 'impact', 'criterion_ids', 'reason'], properties: {
+          index: {type: 'number'}, impact: {type: 'string', enum: ['required', 'outside_scope']},
+          criterion_ids: {type: 'array', items: {type: 'string'}}, reason: {type: 'string'},
+        }},
+    },
     criteria_results: {
       type: 'array',
       items: {
@@ -324,6 +344,12 @@ export const TOOL_OUTPUT_SCHEMA = {
     issue_errors: {type:'array',items:{type:'string'}},
     snapshot_error: {type:'string'},
     unverified: { type: 'array', items: { type: 'string' } },
+    unverified_scope: {
+      type: 'array', items: {type: 'object', additionalProperties: false, properties: {
+        index: {type: 'number', required: true}, impact: {type: 'string', enum: ['required', 'outside_scope'], required: true},
+        criterion_ids: {type: 'array', items: {type: 'string'}, required: true}, reason: {type: 'string', required: true},
+      }},
+    },
     // 刻意**不**标 required：裁决 schema 里它是可选的（没给 criteria 时
     // 验证者不会产出它）。输出侧更严会把合法的裁决拒掉——这正是
     // assertSchemasAligned 在加载时报出来的那类漂移。内部字段仍必填。
@@ -567,6 +593,8 @@ export function buildVerificationPrompt(input: VerificationPromptInput): string 
         '',
         '⚠️ 只确认了前置条件（文件在、测试跑了）**不等于**该标准成立。',
         '每条 `met` 都要说明你实际观察到了什么行为。',
+        '先按该 AC 的完整承诺判断证据：写库/后续流程不能仅凭 mock 入参或静态阅读判 met；局部逻辑可由针对性测试证明，不统一要求浏览器或全项目 E2E。',
+        '同一 AC 只确认一部分、决定性行为仍未验证时填 cannot_tell；把已观察事实和缺口写进 evidence，不以“代码看起来正确”补齐运行证据。',
         '',
         '每项必须返回对应的 `criterion_id`，不得省略、重复或自造编号。顺序可变。',
         '无需复述标准原文；插件按编号检查覆盖情况。',
@@ -600,6 +628,14 @@ export function buildVerificationPrompt(input: VerificationPromptInput): string 
       `## 作者提供的测试证据（**需要你自己复核**，不要直接采信）\n\n${input.testEvidence}\n`,
     );
   }
+
+  parts.push(
+    '## 实现阶段自检记录的复核\n\n' +
+      '从 plan 的 Proof、已提供的证据文件和 test_evidence 查找各 AC 的实际检查、失败与修复后重测、未执行项及原因，作为定位和复跑入口。\n' +
+      '核对执行对象与当前代码、构建、配置和数据是否匹配；相关改动后的待重跑记录不能沿用旧通过结果，作者修复后新增的测试也不能归入前轮独立验证。\n' +
+      '区分作者自检、你本轮亲自执行和你核查既有记录得到的结论，写清依据。作者未执行不等于功能失败；继续调查，证据不足时按现有逐项裁决规则处理。\n' +
+      '记录格式不作为新门禁，不要求固定文件名、表格或额外字段；关注证据能否支持当前需求和代码。\n',
+  );
 
   parts.push(
     [
@@ -656,6 +692,10 @@ export function buildVerificationPrompt(input: VerificationPromptInput): string 
       '',
       '用 structured_output 提交裁决。若证据不足以判断，用 status="needs_human" 并把问题列在 unverified 里。',
       '`unverified` 里与本次交付直接相关的项，不能被 `approve` 掩盖：出现这类项时顶层裁决不得为 `approve`。',
+      '有 unverified 时，逐项给出 unverified_scope：index 是 unverified 的零起始下标；impact=required 表示影响本次验收或承诺交付，criterion_ids 列出受影响的全部 AC/EXTRA 编号，reason 简述需求依据。若影响承诺 Outcome 但没有对应 AC，编号数组可为空，仍须 needs_human。',
+      'findings 中的 missing_evidence 若妨碍验收/交付判断，也要在 unverified 中列出并关联；不能只留在 finding 或 summary 里，同时把受影响的 AC 判 met。',
+      '只有确认与本次承诺及其必要依赖无关时才填 impact=outside_scope，criterion_ids 必须为空，reason 引用 Source/Boundary 说明为何无关。不能用“基线也失败”“没环境”或“只跑了单测”作为排除依据。影响不确定时按 required 留待确认。',
+      '每个未验证事项的下标恰好出现一次，不重复抄写其正文。插件将关联的 met 更正为 cannot_tell；影响缺失/非法或 required 未收口时不能 approve。没有未验证事项可省略这两个数组。',
       '',
       '### ⚠️ `evidence` 字段写成"命令 + 观测到的结果"，不要写成散文',
       '',
